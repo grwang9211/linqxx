@@ -49,3 +49,7 @@ ctest --test-dir build --output-on-failure
 
 With CMake 4, add `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` to the configure
 command to use the repository's legacy CMake configuration.
+
+If GoogleTest ships `gtest_main` and `gtest` as separate libraries, add
+`-DCMAKE_CXX_STANDARD_LIBRARIES=-lgtest` to the configure command so the
+linker can resolve the test assertions.
