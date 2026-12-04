@@ -7,6 +7,16 @@
 #include <boost/function.hpp>
 #include <boost/shared_ptr.hpp>
 
+#if __cplusplus >= 202002L || (defined(_MSVC_LANG) && _MSVC_LANG >= 202002L)
+#include <concepts>
+#include <cstddef>
+#include <iterator>
+#include <optional>
+#include <ranges>
+#include <type_traits>
+#include <utility>
+#endif
+
 namespace linqxx {
 
 using std::vector;
@@ -86,10 +96,140 @@ DataSet<T> from(shared_ptr<T> source) {
     return DataSet<T>(source);
 }
 
+#if __cplusplus >= 202002L || (defined(_MSVC_LANG) && _MSVC_LANG >= 202002L)
+// Keep the explicit pointer overload while preventing array-to-pointer decay
+// during deduction, so a C array can use the range overload.
+template<typename T>
+DataSet<T, T*> from(std::type_identity_t<T>* source) {
+    return DataSet<T, T*>(source);
+}
+
+template<typename Pointer>
+    requires std::is_pointer_v<std::remove_reference_t<Pointer>>
+auto from(Pointer&& source) {
+    return from<std::remove_pointer_t<std::remove_reference_t<Pointer>>>(source);
+}
+
+namespace detail {
+
+template<std::ranges::input_range View>
+class TakeView : public std::ranges::view_interface<TakeView<View>> {
+    class Iterator {
+      public:
+        using iterator_concept = std::input_iterator_tag;
+        using value_type = std::ranges::range_value_t<View>;
+        using difference_type = std::ranges::range_difference_t<View>;
+
+        Iterator() = default;
+        Iterator(View& base, std::size_t count)
+            : current_(std::ranges::begin(base)), end_(std::ranges::end(base)),
+              remaining_(count) {}
+
+        decltype(auto) operator*() const { return **current_; }
+
+        Iterator& operator++() {
+            // Advancing a filter can evaluate its predicate. Once the quota is
+            // reached, stop without asking the underlying view for another item.
+            if (--remaining_ != 0) {
+                ++*current_;
+            }
+            return *this;
+        }
+
+        void operator++(int) { ++*this; }
+
+        bool operator==(std::default_sentinel_t) const {
+            return remaining_ == 0 || *current_ == end_;
+        }
+
+      private:
+        std::optional<std::ranges::iterator_t<View>> current_;
+        std::ranges::sentinel_t<View> end_{};
+        std::size_t remaining_ = 0;
+    };
+
+  public:
+    TakeView(View base, std::size_t count)
+        : base_(std::move(base)), count_(count) {}
+
+    auto begin() {
+        return count_ == 0 ? Iterator{} : Iterator(base_, count_);
+    }
+
+    auto end() const { return std::default_sentinel; }
+
+  private:
+    View base_;
+    std::size_t count_;
+};
+
+template<std::ranges::view View>
+class Query : public std::ranges::view_interface<Query<View>> {
+  public:
+    explicit Query(View base) : base_(std::move(base)) {}
+
+    auto begin() { return std::ranges::begin(base_); }
+    auto end() { return std::ranges::end(base_); }
+
+    template<typename Predicate>
+    auto where(Predicate pred) && {
+        auto filtered = std::views::filter(std::move(base_), std::move(pred));
+        return Query<decltype(filtered)>(std::move(filtered));
+    }
+
+    template<typename Predicate>
+    auto where(Predicate pred) const & requires std::copy_constructible<View> {
+        return Query(base_).where(std::move(pred));
+    }
+
+    template<typename Selector>
+    auto select(Selector sel) && {
+        auto transformed = std::views::transform(std::move(base_), std::move(sel));
+        return Query<decltype(transformed)>(std::move(transformed));
+    }
+
+    template<typename Selector>
+    auto select(Selector sel) const & requires std::copy_constructible<View> {
+        return Query(base_).select(std::move(sel));
+    }
+
+    auto take(std::size_t count) && {
+        return Query<TakeView<View>>(TakeView<View>(std::move(base_), count));
+    }
+
+    auto take(std::size_t count) const & requires std::copy_constructible<View> {
+        return Query(base_).take(count);
+    }
+
+    auto to_vector() {
+        vector<std::ranges::range_value_t<View>> result;
+        for (auto&& value : base_) {
+            result.emplace_back(std::forward<decltype(value)>(value));
+        }
+        return result;
+    }
+
+  private:
+    View base_;
+};
+
+}  // namespace detail
+
+template<std::ranges::input_range Range>
+    requires std::is_lvalue_reference_v<Range> || std::ranges::viewable_range<Range>
+auto from(Range&& source) {
+    if constexpr (std::is_lvalue_reference_v<Range>) {
+        return detail::Query(std::ranges::ref_view(source));
+    } else {
+        return detail::Query(std::views::all(std::forward<Range>(source)));
+    }
+}
+#else
 template<typename T>
 DataSet<T, T*> from(T* source) {
     return DataSet<T, T*>(source);
 }
+#endif
 
 template<typename T>
 class Inserter {

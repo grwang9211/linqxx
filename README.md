@@ -1,39 +1,46 @@
 # linqxx
 
-linqxx is a header-only C++ library for LINQ-style queries on containers. Include
-`linqxx.h` and use `linqxx::from` to wrap a container. Chain `where` to filter
-elements and `select` (also called `map`) to transform them. Call `count()` for
-the number of elements or `get()` to access the underlying container.
+linqxx is a header-only C++ library for LINQ-style queries. Include `linqxx.h`
+and use `linqxx::from(range)` to build a lazy C++20 query. Chain `where` to filter
+elements, `select` to transform them, and `take` to limit the result. Iterate
+with a range-based `for` or collect the results with `to_vector()`.
 
 ## Example
-
-This example filters a vector to keep even numbers, then squares them.
-`select<int>()` stores the results in a new vector.
 
 ```cpp
 #include <iostream>
 #include <vector>
 #include "linqxx.h"
 
-bool is_even(int n) { return n % 2 == 0; }
-int square(int n) { return n * n; }
-
 int main() {
-    std::vector<int> numbers;
-    numbers.push_back(1);
-    numbers.push_back(2);
-    numbers.push_back(4);
+    const std::vector<int> numbers{1, 2, 3, 4, 6};
+    auto query = linqxx::from(numbers)
+        .where([](int n) { return n % 2 == 0; })
+        .select([](int n) { return n * n; })
+        .take(2);
 
-    boost::shared_ptr<std::vector<int> > squares =
-        linqxx::from(&numbers).where(is_even).select<int>(square).get();
-    std::cout << (*squares)[0] << ' ' << (*squares)[1] << '\n'; // 4 16
+    auto squares = query.to_vector(); // std::vector<int>
+    std::cout << squares[0] << ' ' << squares[1] << '\n'; // 4 16
 }
 ```
 
+Predicates and selectors run during traversal. `take(0)` leaves the source
+untouched, and `take(n)` stops after the nth result. A query borrows an lvalue
+range, which must outlive the query, and owns a container passed as an rvalue.
+Views such as `std::span` still borrow their underlying data. Queries over
+multipass sources such as vectors can be traversed repeatedly. Queries over
+single-pass sources such as streams consume input as they advance. Use
+`std::move(query)` to add another operation to a named query that owns a container.
+
+The original `from(&container)` and `from(boost::shared_ptr<T>)` overloads still
+return eager `DataSet` objects with `where`, `select<T>` (or `map<T>`), `count()`,
+and `get()`.
+
 ## Build and test
 
-The library needs the Boost headers. Building the tests also requires a C++
-compiler, CMake, and GoogleTest. The build expects the compiler to find
+The lazy API and test suite require a C++20 compiler and standard library with
+C++20 ranges support. The library needs the Boost headers. Building the tests
+also requires CMake 3.16 or newer and GoogleTest. The build expects the compiler to find
 `boost/...` and `gtest/gtest.h`, and the linker to find `gtest_main`.
 If those dependencies are outside the default search paths, supply their
 include and library paths through `CMAKE_CXX_FLAGS` and
@@ -46,9 +53,6 @@ cmake -S . -B build
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
-
-With CMake 4, add `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` to the configure
-command to use the repository's legacy CMake configuration.
 
 If GoogleTest ships `gtest_main` and `gtest` as separate libraries, add
 `-DCMAKE_CXX_STANDARD_LIBRARIES=-lgtest` to the configure command so the
